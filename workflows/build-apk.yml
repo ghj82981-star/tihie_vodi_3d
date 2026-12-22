@@ -1,0 +1,97 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses || true
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build web app (Vite)
+        run: npm run build
+
+      - name: Initialize Android platform (if missing)
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+
+      - name: Sync Capacitor Android
+        run: npx cap sync android
+
+      - name: Enable immersive fullscreen in Android styles
+        run: |
+          STYLES="android/app/src/main/res/values/styles.xml"
+          if [ -f "$STYLES" ]; then
+            node -e '
+              const fs = require("fs");
+              const p = process.argv[1];
+              let xml = fs.readFileSync(p, "utf8");
+              if (!xml.includes("android:windowFullscreen")) {
+                xml = xml.replace(
+                  /(<style[^>]*name="AppTheme\.NoActionBar"[^>]*>)/,
+                  `$1\n        <item name="android:windowFullscreen">true</item>\n        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>`
+                );
+                fs.writeFileSync(p, xml, "utf8");
+              }
+            ' "$STYLES"
+          fi
+
+      - name: Lock landscape orientation in AndroidManifest
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ]; then
+            node -e '
+              const fs = require("fs");
+              const p = process.argv[1];
+              let xml = fs.readFileSync(p, "utf8");
+              if (xml.includes("android:screenOrientation=")) {
+                xml = xml.replace(/android:screenOrientation="[^"]*"/, `android:screenOrientation="sensorLandscape"`);
+              } else {
+                xml = xml.replace(
+                  /(<activity[^>]*android:name="\.MainActivity")/,
+                  `$1\n            android:screenOrientation="sensorLandscape"`
+                );
+              }
+              fs.writeFileSync(p, xml, "utf8");
+            ' "$MANIFEST"
+          fi
+
+      - name: Build debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quiet-waters-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
